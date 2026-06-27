@@ -1,5 +1,6 @@
 #include "ui/radar_display.h"
 
+#include <Arduino.h>
 #include <lgfx/v1/lgfx_fonts.hpp>
 
 #include <algorithm>
@@ -15,13 +16,14 @@
 #include "ui/radar_theme.h"
 #include "ui/runway_overlay.h"
 
-namespace fonts = lgfx::v1::fonts;
+namespace gfx_fonts = lgfx::v1::fonts;
 
 namespace ui {
 namespace radar {
 
 uint16_t kColorBackground = 0x0000;
 uint16_t kColorGrid = 0x0320;
+uint16_t kColorRangeRing = 0x5280;
 uint16_t kColorLabel = 0xFFFF;
 uint16_t kColorCenter = 0xFFFF;
 uint16_t kColorAircraft = 0x001F;
@@ -41,12 +43,15 @@ bool s_scale_use_vlw = false;
 float s_cardinal_vlw_size = 0.56f;
 float s_scale_vlw_size = 0.50f;
 float s_tag_vlw_size = 0.56f;
-const lgfx::GFXfont* s_cardinal_gfx = &fonts::FreeSansBold12pt7b;
-const lgfx::GFXfont* s_scale_gfx = &fonts::FreeSansBold9pt7b;
-const lgfx::GFXfont* s_tag_gfx = &fonts::FreeSansBold12pt7b;
+const lgfx::GFXfont* s_cardinal_gfx = &gfx_fonts::FreeSansBold12pt7b;
+const lgfx::GFXfont* s_scale_gfx = &gfx_fonts::FreeSansBold9pt7b;
+const lgfx::GFXfont* s_tag_gfx = &gfx_fonts::FreeSansBold12pt7b;
+const lgfx::GFXfont* s_overlay_gfx = &gfx_fonts::FreeSansBold18pt7b;
 
 bool s_tag_label_metrics_ready = false;
 bool s_tag_use_vlw = false;
+bool s_overlay_label_metrics_ready = false;
+bool s_overlay_use_vlw = false;
 
 int s_scale_label_max_w = 0;
 int s_scale_label_h = 0;
@@ -54,6 +59,17 @@ int s_scale_label_h = 0;
 lgfx::LovyanGFX* s_draw = &tft;
 LGFX_Sprite s_frame(&tft);
 bool s_frame_ready = false;
+
+constexpr unsigned long kRangeOverlayHoldMs = 1500;
+constexpr unsigned long kRangeOverlayFadeMs = 900;
+constexpr unsigned long kRangeOverlayFrameMs = 50;
+constexpr int kRangeOverlayTargetHeightPx = radar::kSize / 3;
+constexpr uint8_t kRangeOverlayMaxAlpha = 255;
+
+bool s_range_overlay_active = false;
+unsigned long s_range_overlay_started_ms = 0;
+unsigned long s_range_overlay_last_draw_ms = 0;
+char s_range_overlay_label[12] = "";
 
 class DrawScope {
  public:
@@ -123,16 +139,16 @@ void initLabelMetrics() {
     s_scale_use_vlw = true;
     s_scale_vlw_size = findVlwSizeForHeight(scale_target);
   } else {
-    const lgfx::GFXfont* cardinal_candidates[] = {&fonts::FreeSansBold12pt7b,
-                                                  &fonts::FreeSansBold9pt7b};
+    const lgfx::GFXfont* cardinal_candidates[] = {&gfx_fonts::FreeSansBold12pt7b,
+                                                  &gfx_fonts::FreeSansBold9pt7b};
     s_cardinal_gfx =
         pickGfxFontClosest(cardinal_target, cardinal_candidates, 2);
     s_cardinal_use_vlw = false;
 
     const int cardinal_h = measureGfxHeight(*s_cardinal_gfx);
     const int scale_target = cardinal_h - radar::kScaleBelowCardinalPx;
-    const lgfx::GFXfont* scale_candidates[] = {&fonts::FreeSansBold9pt7b,
-                                               &fonts::FreeSansBold12pt7b};
+    const lgfx::GFXfont* scale_candidates[] = {&gfx_fonts::FreeSansBold9pt7b,
+                                               &gfx_fonts::FreeSansBold12pt7b};
     s_scale_gfx = pickGfxFontClosest(scale_target, scale_candidates, 2);
     s_scale_use_vlw = false;
   }
@@ -165,8 +181,8 @@ void initTagLabelMetrics() {
     s_tag_use_vlw = true;
     s_tag_vlw_size = findVlwSizeForHeight(target);
   } else {
-    const lgfx::GFXfont* tag_candidates[] = {&fonts::FreeSansBold12pt7b,
-                                               &fonts::FreeSansBold9pt7b};
+    const lgfx::GFXfont* tag_candidates[] = {&gfx_fonts::FreeSansBold12pt7b,
+                                             &gfx_fonts::FreeSansBold9pt7b};
     s_tag_gfx = pickGfxFontClosest(target, tag_candidates, 2);
     s_tag_use_vlw = false;
   }
@@ -174,9 +190,22 @@ void initTagLabelMetrics() {
   s_tag_label_metrics_ready = true;
 }
 
+void initOverlayLabelMetrics() {
+  if (s_overlay_label_metrics_ready) {
+    return;
+  }
+
+  s_overlay_gfx = &gfx_fonts::FreeSansBold18pt7b;
+  s_overlay_use_vlw = false;
+
+  s_overlay_label_metrics_ready = true;
+}
+
 void initPalette() {
   radar::kColorBackground = tft.color565(radar::kBgR, radar::kBgG, radar::kBgB);
   radar::kColorGrid = tft.color565(radar::kGridR, radar::kGridG, radar::kGridB);
+  radar::kColorRangeRing =
+      tft.color565(radar::kRangeRingR, radar::kRangeRingG, radar::kRangeRingB);
   radar::kColorLabel = tft.color565(255, 255, 255);
   radar::kColorCenter = tft.color565(255, 255, 255);
   // GC9A01 BGR panel: swap R/B in color565 so logical red renders red on screen.
@@ -559,6 +588,24 @@ void applyScaleStyle() {
   }
 }
 
+void applyOverlayStyle() {
+  initOverlayLabelMetrics();
+  if (s_overlay_use_vlw) {
+    displayFontEnsureLoaded(*s_draw);
+    displayFontSetSmoothSize(*s_draw, 1.0f);
+  } else {
+    displayFontSetBitmap(*s_draw, s_overlay_gfx);
+  }
+
+  const int base_h = s_draw->fontHeight();
+  if (base_h <= 0) {
+    return;
+  }
+  const float scale_h =
+      static_cast<float>(kRangeOverlayTargetHeightPx) / static_cast<float>(base_h);
+  s_draw->setTextSize(scale_h);
+}
+
 void drawCardinalLabel(const char* text, int x, int y, textdatum_t datum) {
   applyCardinalStyle();
   s_draw->setTextDatum(datum);
@@ -598,7 +645,10 @@ void drawGridRing(int cx, int cy, int r, uint16_t color) {
 void drawRings(int cx, int cy, int outer_radius) {
   for (int i = 1; i <= radar::kRingCount; ++i) {
     const int r = (outer_radius * i) / radar::kRingCount;
-    drawGridRing(cx, cy, r, radar::kColorGrid);
+    const uint16_t color =
+        i == static_cast<int>(radar::rangeIndex()) + 1 ? radar::kColorRangeRing
+                                                       : radar::kColorGrid;
+    drawGridRing(cx, cy, r, color);
   }
 }
 
@@ -634,6 +684,54 @@ void drawScaleLabel(int cx, int cy, int outer_radius) {
   radar::formatCurrentRing3Label(scale_label, sizeof(scale_label));
   drawScaleLabelWithBackground(scale_label,
                                scaleLabelAnchorX(cx, outer_radius), cy);
+}
+
+uint8_t rangeOverlayAlpha(unsigned long now) {
+  if (!s_range_overlay_active) {
+    return 0;
+  }
+
+  const unsigned long elapsed = now - s_range_overlay_started_ms;
+  if (elapsed <= kRangeOverlayHoldMs) {
+    return kRangeOverlayMaxAlpha;
+  }
+
+  const unsigned long fade_elapsed = elapsed - kRangeOverlayHoldMs;
+  if (fade_elapsed >= kRangeOverlayFadeMs) {
+    return 0;
+  }
+
+  return static_cast<uint8_t>(
+      ((kRangeOverlayFadeMs - fade_elapsed) * kRangeOverlayMaxAlpha) /
+      kRangeOverlayFadeMs);
+}
+
+uint16_t rangeOverlayColor(uint8_t alpha) {
+  const uint8_t r = radar::kBgR +
+                    ((255 - radar::kBgR) * static_cast<uint16_t>(alpha)) / 255;
+  const uint8_t g = radar::kBgG +
+                    ((255 - radar::kBgG) * static_cast<uint16_t>(alpha)) / 255;
+  const uint8_t b = radar::kBgB +
+                    ((255 - radar::kBgB) * static_cast<uint16_t>(alpha)) / 255;
+  return tft.color565(r, g, b);
+}
+
+void drawRangeOverlay(unsigned long now) {
+  const uint8_t alpha = rangeOverlayAlpha(now);
+  if (alpha == 0) {
+    return;
+  }
+
+  applyOverlayStyle();
+  s_draw->setTextDatum(textdatum_t::middle_center);
+  const uint16_t shadow = radar::kColorBackground;
+  const uint16_t color = rangeOverlayColor(alpha);
+  s_draw->setTextColor(shadow);
+  s_draw->drawString(s_range_overlay_label, radar::kCenterX + 3,
+                     radar::kCenterY + 3);
+  s_draw->setTextColor(color);
+  s_draw->drawString(s_range_overlay_label, radar::kCenterX, radar::kCenterY);
+  s_draw->setTextDatum(textdatum_t::top_left);
 }
 
 template <typename Gfx>
@@ -672,13 +770,26 @@ bool ensureFrameSprite() {
 // Double-buffered frame: composite the grid AND aircraft into the off-screen
 // sprite, then blit it to the panel in a single pushSprite. Because the panel
 // is updated in one pass, labels never show an erase/redraw gap — no flicker.
-void renderFrame() {
+void renderFrame(bool include_range_overlay) {
   drawStaticGrid(s_frame);  // opens its own DrawScope(s_frame)
   {
     const DrawScope scope(s_frame);
     drawAircraft();
+    if (include_range_overlay) {
+      drawRangeOverlay(millis());
+    }
   }
   s_frame.pushSprite(0, 0);
+  tft.setTextDatum(textdatum_t::top_left);
+}
+
+void renderDirect(bool include_range_overlay) {
+  const DrawScope scope(tft);
+  drawStaticGrid(tft);
+  drawAircraft();
+  if (include_range_overlay) {
+    drawRangeOverlay(millis());
+  }
   tft.setTextDatum(textdatum_t::top_left);
 }
 
@@ -689,26 +800,61 @@ void radarDisplayDraw() {
   initLabelMetrics();
 
   if (ensureFrameSprite()) {
-    renderFrame();
+    renderFrame(s_range_overlay_active);
     return;
   }
 
   // Fallback when the sprite can't be allocated: draw straight to the panel.
-  const DrawScope scope(tft);
-  drawStaticGrid(tft);
-  drawAircraft();
-  tft.setTextDatum(textdatum_t::top_left);
+  renderDirect(s_range_overlay_active);
 }
 
 void radarDisplayRefreshAircraft() {
   initPalette();
 
   if (ensureFrameSprite()) {
-    renderFrame();
+    renderFrame(s_range_overlay_active);
     return;
   }
 
   radarDisplayDraw();
+}
+
+void radarDisplayShowRangeOverlay() {
+  initPalette();
+  radar::formatCurrentRing3Label(s_range_overlay_label,
+                                 sizeof(s_range_overlay_label));
+  s_range_overlay_started_ms = millis();
+  s_range_overlay_last_draw_ms = 0;
+  s_range_overlay_active = true;
+  radarDisplayUpdateRangeOverlay();
+}
+
+bool radarDisplayUpdateRangeOverlay() {
+  if (!s_range_overlay_active) {
+    return false;
+  }
+
+  const unsigned long now = millis();
+  if (rangeOverlayAlpha(now) == 0) {
+    s_range_overlay_active = false;
+    s_range_overlay_last_draw_ms = 0;
+    radarDisplayDraw();
+    return true;
+  }
+
+  if (s_range_overlay_last_draw_ms != 0 &&
+      now - s_range_overlay_last_draw_ms < kRangeOverlayFrameMs) {
+    return true;
+  }
+
+  s_range_overlay_last_draw_ms = now;
+  initPalette();
+  if (ensureFrameSprite()) {
+    renderFrame(true);
+  } else {
+    renderDirect(true);
+  }
+  return true;
 }
 
 }  // namespace ui

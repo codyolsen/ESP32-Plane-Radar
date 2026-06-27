@@ -11,7 +11,7 @@
 #include "hardware/display.h"
 #include "hardware/display_font.h"
 
-namespace fonts = lgfx::v1::fonts;
+namespace gfx_fonts = lgfx::v1::fonts;
 
 namespace {
 
@@ -38,13 +38,13 @@ float s_spinner_angle_deg = -90.0f;
 SpinnerDot s_spinner_dots[kSpinnerDotCount];
 bool s_connecting_text_drawn = false;
 
-constexpr auto& kGfxTitle = fonts::FreeSans18pt7b;
-constexpr auto& kGfxBody = fonts::FreeSans12pt7b;
-constexpr auto& kGfxDetail = fonts::Font2;
-constexpr auto& kPortalGfxTitle = fonts::FreeSansBold18pt7b;
-constexpr auto& kPortalGfxBody = fonts::FreeSansBold12pt7b;
-constexpr auto& kPortalGfxEmphasis = fonts::FreeSansBold18pt7b;
-constexpr auto& kConnectingGfxDetail = fonts::FreeSans9pt7b;
+constexpr auto& kGfxTitle = gfx_fonts::FreeSans18pt7b;
+constexpr auto& kGfxBody = gfx_fonts::FreeSans12pt7b;
+constexpr auto& kGfxDetail = gfx_fonts::Font2;
+constexpr auto& kPortalGfxTitle = gfx_fonts::FreeSansBold18pt7b;
+constexpr auto& kPortalGfxBody = gfx_fonts::FreeSansBold12pt7b;
+constexpr auto& kPortalGfxEmphasis = gfx_fonts::FreeSansBold18pt7b;
+constexpr auto& kConnectingGfxDetail = gfx_fonts::FreeSans9pt7b;
 
 struct TextLine {
   const char* text;
@@ -221,12 +221,22 @@ void statusScreenPortal() {
                 sizeof(lines) / sizeof(lines[0]));
 }
 
+void statusScreenResetPrompt() {
+  const TextLine lines[] = {
+      {"Continue holding", 1.0f, &kPortalGfxBody},
+      {"for 5 seconds", 1.12f, &kPortalGfxEmphasis},
+      {"to reset wifi", 1.0f, &kPortalGfxBody},
+  };
+  drawTextBlock(config::kColorYellow, config::kTextOnYellow, lines,
+                sizeof(lines) / sizeof(lines[0]));
+}
+
 void statusScreenConnectFailed() {
   const TextLine lines[] = {
       {"Could not connect", 1.15f, &kGfxTitle},
       {"Check Wi-Fi password", 1.0f, &kGfxBody},
       {"and signal strength.", 1.0f, &kGfxBody},
-      {"Hold BOOT 3 sec", 1.0f, &kGfxBody},
+      {"Hold BOOT 10 sec", 1.0f, &kGfxBody},
       {"to reset Wi-Fi", 1.0f, &kGfxBody},
   };
   drawTextBlock(config::kColorYellow, config::kTextOnYellow, lines,

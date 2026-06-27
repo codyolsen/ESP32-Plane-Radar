@@ -22,10 +22,14 @@ constexpr unsigned long kWifiConnectingFrameMs = 50;
 constexpr unsigned long kWifiDownGraceMs = 4000;
 /** Minimum interval between background reconnect tries. */
 constexpr unsigned long kWifiReconnectIntervalMs = 15000;
+constexpr unsigned long kWeatherScreenMs = 8000;
+constexpr unsigned long kWeatherErrorScreenMs = 2000;
 
 // --- BOOT button (ESP32-C3 Super Mini, active LOW) ---
 constexpr gpio_num_t kBootPin = GPIO_NUM_9;
-constexpr unsigned long kBootResetHoldMs = 3000UL;
+constexpr unsigned long kBootWeatherHoldMs = 1000UL;
+constexpr unsigned long kBootResetPromptHoldMs = 5000UL;
+constexpr unsigned long kBootResetHoldMs = 10000UL;
 /** Ignore BOOT taps shorter than this (debounce). */
 constexpr unsigned long kBootTapMinMs = 40UL;
 

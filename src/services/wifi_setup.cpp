@@ -17,13 +17,26 @@
 #include "services/radar_location.h"
 #include "ui/radar_range.h"
 #include "ui/status_screens.h"
+#include "ui/timed_wait_feedback.h"
 
 portMUX_TYPE s_boot_mux = portMUX_INITIALIZER_UNLOCKED;
 volatile bool s_boot_tap_pending = false;
+volatile bool s_boot_weather_pending = false;
+volatile bool s_boot_reset_prompt_pending = false;
 volatile bool s_boot_is_down = false;
 volatile unsigned long s_boot_down_ms = 0;
-bool s_long_press_handled = false;
+bool s_reset_hold_handled = false;
 bool s_boot_interrupt_attached = false;
+bool s_reset_prompt_latched = false;
+
+void IRAM_ATTR latchBootReleaseAction(unsigned long held) {
+  if (held >= config::kBootTapMinMs && held < config::kBootWeatherHoldMs) {
+    s_boot_tap_pending = true;
+  } else if (held >= config::kBootWeatherHoldMs &&
+             held < config::kBootResetPromptHoldMs) {
+    s_boot_weather_pending = true;
+  }
+}
 
 void IRAM_ATTR onBootButtonIsr() {
   const bool down = digitalRead(config::kBootPin) == LOW;
@@ -34,9 +47,7 @@ void IRAM_ATTR onBootButtonIsr() {
     s_boot_down_ms = now;
   } else if (s_boot_is_down) {
     const unsigned long held = now - s_boot_down_ms;
-    if (held >= config::kBootTapMinMs && held < config::kBootResetHoldMs) {
-      s_boot_tap_pending = true;
-    }
+    latchBootReleaseAction(held);
     s_boot_is_down = false;
   }
   portEXIT_CRITICAL_ISR(&s_boot_mux);
@@ -66,6 +77,24 @@ void ensureWifiManager();
 void startLanWebPortal();
 void stopLanWebPortal();
 bool wifiLinkUp();
+
+void drawBootHoldFeedback(unsigned long held_ms) {
+  if (held_ms < config::kBootWeatherHoldMs) {
+    ui::timedWaitFeedbackClear();
+    return;
+  }
+
+  if (held_ms < config::kBootResetPromptHoldMs) {
+    ui::timedWaitFeedbackDraw(held_ms - config::kBootWeatherHoldMs,
+                              config::kBootResetPromptHoldMs -
+                                  config::kBootWeatherHoldMs);
+    return;
+  }
+
+  ui::timedWaitFeedbackDraw(held_ms - config::kBootResetPromptHoldMs,
+                            config::kBootResetHoldMs -
+                                config::kBootResetPromptHoldMs);
+}
 
 constexpr int kCoordParamLen = 20;
 constexpr char kCoordInputAttrs[] =
@@ -376,6 +405,34 @@ bool bootButtonConsumeTap() {
   return tap;
 }
 
+bool bootButtonConsumeWeatherHold() {
+  portENTER_CRITICAL(&s_boot_mux);
+  const bool weather = s_boot_weather_pending;
+  if (weather) {
+    s_boot_weather_pending = false;
+  }
+  portEXIT_CRITICAL(&s_boot_mux);
+  return weather;
+}
+
+bool bootButtonConsumeResetPrompt() {
+  portENTER_CRITICAL(&s_boot_mux);
+  const bool prompt = s_boot_reset_prompt_pending;
+  if (prompt) {
+    s_boot_reset_prompt_pending = false;
+  }
+  portEXIT_CRITICAL(&s_boot_mux);
+  return prompt;
+}
+
+void bootButtonClearEvents() {
+  portENTER_CRITICAL(&s_boot_mux);
+  s_boot_tap_pending = false;
+  s_boot_weather_pending = false;
+  s_boot_reset_prompt_pending = false;
+  portEXIT_CRITICAL(&s_boot_mux);
+}
+
 void bootButtonPollLongPress() {
   if (wifiBootButtonPressed()) {
     portENTER_CRITICAL(&s_boot_mux);
@@ -386,17 +443,37 @@ void bootButtonPollLongPress() {
     const unsigned long down_ms = s_boot_down_ms;
     portEXIT_CRITICAL(&s_boot_mux);
 
-    if (!s_long_press_handled &&
-        millis() - down_ms >= config::kBootResetHoldMs) {
-      s_long_press_handled = true;
+    const unsigned long held = millis() - down_ms;
+    drawBootHoldFeedback(held);
+
+    if (!s_reset_prompt_latched && held >= config::kBootResetPromptHoldMs) {
+      s_reset_prompt_latched = true;
+      portENTER_CRITICAL(&s_boot_mux);
+      s_boot_reset_prompt_pending = true;
+      portEXIT_CRITICAL(&s_boot_mux);
+    }
+
+    if (!s_reset_hold_handled &&
+        held >= config::kBootResetHoldMs) {
+      s_reset_hold_handled = true;
       Serial.println("BOOT held — resetting WiFi");
       wifiResetCredentialsAndReboot();
     }
   } else {
     portENTER_CRITICAL(&s_boot_mux);
+    const bool was_down = s_boot_is_down;
+    const unsigned long down_ms = s_boot_down_ms;
+    if (was_down) {
+      const unsigned long held = millis() - down_ms;
+      if (!s_reset_hold_handled) {
+        latchBootReleaseAction(held);
+      }
+    }
     s_boot_is_down = false;
     portEXIT_CRITICAL(&s_boot_mux);
-    s_long_press_handled = false;
+    ui::timedWaitFeedbackClear();
+    s_reset_hold_handled = false;
+    s_reset_prompt_latched = false;
   }
 }
 

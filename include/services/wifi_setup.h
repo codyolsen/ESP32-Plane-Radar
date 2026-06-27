@@ -14,5 +14,11 @@ bool wifiBootButtonPressed();
 void bootButtonInit();
 /** Latched short tap (survives blocking HTTP/display work). */
 bool bootButtonConsumeTap();
+/** Latched 1-5s hold action for weather/radar toggle. */
+bool bootButtonConsumeWeatherHold();
+/** True once per hold when the weather/reset threshold is crossed. */
+bool bootButtonConsumeResetPrompt();
+/** Drop any pending latched button events. */
+void bootButtonClearEvents();
 /** Call each loop iteration; triggers WiFi reset on long hold. */
 void bootButtonPollLongPress();
